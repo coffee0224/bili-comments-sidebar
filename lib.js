@@ -288,15 +288,65 @@ const BCSLib = (() => {
   // Thumbnails for user-uploaded pictures (content.pictures)
   function renderPictures(pictures) {
     if (!pictures || pictures.length === 0) return '';
-    const imgs = pictures.map(p => {
+    const imgs = pictures.map((p, i) => {
       const src = imgUrl(p.img_src, '@360w.webp');
       const full = imgUrl(p.img_src);
-      return `<a class="bcs-pic-link" href="${full}" target="_blank" title="点击查看大图">` +
+      return `<a class="bcs-pic-link" href="${full}" target="_blank" rel="noopener noreferrer" data-idx="${i}" title="点击查看大图">` +
         `<img class="bcs-pic" src="${src}" loading="lazy" referrerpolicy="no-referrer" ` +
         `onerror="this.onerror=null;this.src='${imgUrl(p.img_src)}'"/>` +
         `</a>`;
     }).join('');
     return `<div class="bcs-pics">${imgs}</div>`;
+  }
+
+  /* ============================================================
+     LIGHTBOX MATH (pure zoom / pan / index helpers)
+     ============================================================ */
+
+  const LB_MIN_SCALE = 0.25;
+  const LB_MAX_SCALE = 5;
+  const LB_MAX_SCALE_CAP = 16;
+
+  function clampScale(scale, min = LB_MIN_SCALE, max = LB_MAX_SCALE) {
+    if (!Number.isFinite(scale)) return 1;
+    const v = Math.min(max, Math.max(min, scale));
+    return Math.round(v * 1000) / 1000;
+  }
+
+  // Tall/wide high-res screenshots may need >5x to reach readable 1:1 width.
+  function computeMaxScale(naturalWidth, renderedWidth) {
+    if (!(naturalWidth > 0 && renderedWidth > 0)) return LB_MAX_SCALE;
+    const ratio = naturalWidth / renderedWidth;
+    return Math.min(LB_MAX_SCALE_CAP, Math.max(LB_MAX_SCALE, Math.ceil(ratio * 1.5)));
+  }
+
+  // Double-click toggle: fit (1) <-> 1:1 actual pixels (or 2x if image is small).
+  function computeToggleScale(currentScale, naturalWidth, renderedWidth, maxScale) {
+    if (Math.abs((currentScale || 1) - 1) > 0.01) return 1;
+    const ratio = (naturalWidth > 0 && renderedWidth > 0) ? (naturalWidth / renderedWidth) : 2;
+    const target = ratio > 1.15 ? ratio : 2;
+    const cap = maxScale || computeMaxScale(naturalWidth, renderedWidth);
+    return clampScale(target, LB_MIN_SCALE, cap);
+  }
+
+  // Keep the point at viewport-center offset (dx, dy) stationary while scaling.
+  function zoomAtPoint(state, nextScale, dx = 0, dy = 0, maxScale = LB_MAX_SCALE) {
+    const s = clampScale(nextScale, LB_MIN_SCALE, maxScale);
+    if (s <= 1) return { scale: s, tx: 0, ty: 0 };
+    const prev = state.scale || 1;
+    const ratio = s / prev;
+    const tx = dx - (dx - (state.tx || 0)) * ratio;
+    const ty = dy - (dy - (state.ty || 0)) * ratio;
+    return {
+      scale: s,
+      tx: Math.round(tx * 100) / 100,
+      ty: Math.round(ty * 100) / 100,
+    };
+  }
+
+  function stepIndex(current, delta, total) {
+    if (!total || total <= 1) return 0;
+    return Math.max(0, Math.min(total - 1, current + delta));
   }
 
   return {
@@ -317,6 +367,13 @@ const BCSLib = (() => {
     highlight,
     applyEmotes,
     renderPictures,
+    LB_MIN_SCALE,
+    LB_MAX_SCALE,
+    clampScale,
+    computeMaxScale,
+    computeToggleScale,
+    zoomAtPoint,
+    stepIndex,
   };
 })();
 

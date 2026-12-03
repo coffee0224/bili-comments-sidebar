@@ -297,3 +297,67 @@ test('highlightAt highlights @name without a link (fallback)', () => {
 test('highlightAt leaves a lone @ alone', () => {
   assert.strictEqual(L.highlightAt('my email is a@b.com'), 'my email is a@b.com');
 });
+
+/* ---------- lightbox math ---------- */
+
+test('renderPictures sets data-idx and noopener on multi-image sets', () => {
+  const out = L.renderPictures([
+    { img_src: 'http://i0.hdslb.com/bfs/p1.jpg' },
+    { img_src: 'http://i0.hdslb.com/bfs/p2.jpg' },
+  ]);
+  assert.ok(out.includes('data-idx="0"'));
+  assert.ok(out.includes('data-idx="1"'));
+  assert.ok(out.includes('rel="noopener noreferrer"'));
+});
+
+test('clampScale clamps bounds and handles non-finite input', () => {
+  assert.strictEqual(L.clampScale(0.05), 0.25);
+  assert.strictEqual(L.clampScale(99), 5);
+  assert.strictEqual(L.clampScale(1.23456), 1.235);
+  assert.strictEqual(L.clampScale(NaN), 1);
+  assert.strictEqual(L.clampScale(Infinity), 1);
+  assert.strictEqual(L.clampScale(8, 0.25, 10), 8);
+});
+
+test('computeMaxScale expands ceiling for long high-res screenshots', () => {
+  assert.strictEqual(L.computeMaxScale(800, 400), 5); // 2x -> default 5
+  assert.strictEqual(L.computeMaxScale(1080, 162), 10); // ~6.67 * 1.5 = 10
+  assert.strictEqual(L.computeMaxScale(10000, 100), 16); // capped at 16
+  assert.strictEqual(L.computeMaxScale(0, 400), 5);
+});
+
+test('computeToggleScale toggles fit <-> 1:1 (or 2x for small images)', () => {
+  // Large image fitted to 600px, natural 1800px -> 3x (1:1)
+  assert.strictEqual(L.computeToggleScale(1, 1800, 600), 3);
+  // Small image already at natural size -> 2x
+  assert.strictEqual(L.computeToggleScale(1, 400, 400), 2);
+  // Already zoomed in -> back to 1
+  assert.strictEqual(L.computeToggleScale(2.5, 1800, 600), 1);
+  // Already zoomed out -> back to 1
+  assert.strictEqual(L.computeToggleScale(0.5, 1800, 600), 1);
+});
+
+test('zoomAtPoint keeps pointer anchor stationary and re-centers at <= 1', () => {
+  // Cursor at +100px from center, zoom 1 -> 2 shifts tx to -100px
+  assert.deepStrictEqual(
+    L.zoomAtPoint({ scale: 1, tx: 0, ty: 0 }, 2, 100, -50),
+    { scale: 2, tx: -100, ty: 50 }
+  );
+  // Zooming back to <= 1 resets translation to center
+  assert.deepStrictEqual(
+    L.zoomAtPoint({ scale: 2, tx: -100, ty: 50 }, 1, 100, -50),
+    { scale: 1, tx: 0, ty: 0 }
+  );
+  assert.deepStrictEqual(
+    L.zoomAtPoint({ scale: 1, tx: 0, ty: 0 }, 0.5, 100, 50),
+    { scale: 0.5, tx: 0, ty: 0 }
+  );
+});
+
+test('stepIndex clamps to [0, total - 1]', () => {
+  assert.strictEqual(L.stepIndex(0, -1, 3), 0);
+  assert.strictEqual(L.stepIndex(0, 1, 3), 1);
+  assert.strictEqual(L.stepIndex(2, 1, 3), 2);
+  assert.strictEqual(L.stepIndex(0, 1, 1), 0);
+  assert.strictEqual(L.stepIndex(0, 1, 0), 0);
+});

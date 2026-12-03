@@ -39,6 +39,7 @@
     bvidFromPath, videoInfoFromHtml, buildTree, timeAgo, esc,
     imgUrl, fmtMsg, fmtLike, linkifyTime, linkifyUrls, parseTimeSec, highlight,
     linkifyMentions, applyEmotes, renderPictures,
+    LB_MAX_SCALE, computeMaxScale, computeToggleScale, zoomAtPoint, stepIndex,
   } = BCSLib;
 
   /* ============================================================
@@ -232,10 +233,23 @@
     S.sb = sb; // survive B站 rebuilds: re-find via reference, not just ID
 
     // ---- events ----
-    // timestamp click -> seek
+    // timestamp click -> seek; comment picture left-click -> in-page lightbox
     sb.addEventListener('click', e => {
       const t = e.target.closest('.bcs-time');
-      if (t && t.dataset.t) seekVideo(parseTimeSec(t.dataset.t));
+      if (t && t.dataset.t) { seekVideo(parseTimeSec(t.dataset.t)); return; }
+
+      const picLink = e.target.closest('.bcs-pic-link');
+      if (picLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
+        e.preventDefault();
+        const wrap = picLink.closest('.bcs-pics');
+        const links = wrap ? [...wrap.querySelectorAll('.bcs-pic-link')] : [picLink];
+        const items = links.map(a => ({
+          full: a.getAttribute('href') || '',
+          thumb: a.querySelector('img')?.getAttribute('src') || '',
+        })).filter(it => it.full);
+        const idx = Math.max(0, links.indexOf(picLink));
+        if (items.length) openLightbox(items, idx);
+      }
     });
 
     // default-tab toggle (persisted via chrome.storage.local):
@@ -639,6 +653,369 @@
   }
 
   /* ============================================================
+     IMAGE LIGHTBOX (in-page viewer, body-mounted sibling)
+     ============================================================ */
+  const LB = {
+    el: null,
+    img: null,
+    spinner: null,
+    errBox: null,
+    errLink: null,
+    prevBtn: null,
+    nextBtn: null,
+    counter: null,
+    counterSep: null,
+    zoomText: null,
+    openLink: null,
+    open: false,
+    items: [],
+    index: 0,
+    scale: 1,
+    tx: 0,
+    ty: 0,
+    rotate: 0,
+    maxScale: LB_MAX_SCALE,
+    loadSeq: 0,
+    dragging: false,
+    dragMoved: false,
+    dragStartX: 0,
+    dragStartY: 0,
+    dragOrigTx: 0,
+    dragOrigTy: 0,
+    downOnBackdrop: false,
+  };
+
+  function ensureLightbox() {
+    if (LB.el && document.body.contains(LB.el)) return LB.el;
+    const el = document.createElement('div');
+    el.id = 'bcs-lightbox';
+    el.className = 'bcs-lb';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-label', '图片预览');
+    el.hidden = true;
+    el.innerHTML = `
+      <div class="bcs-lb-stage">
+        <div class="bcs-lb-spinner" aria-hidden="true"></div>
+        <div class="bcs-lb-error" hidden>
+          <span>图片加载失败</span>
+          <a class="bcs-lb-error-link" target="_blank" rel="noopener noreferrer">在新标签页打开原图</a>
+        </div>
+        <img class="bcs-lb-img" alt="评论图片" referrerpolicy="no-referrer" draggable="false" />
+      </div>
+      <button class="bcs-lb-close" type="button" title="关闭 (Esc)" aria-label="关闭">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+      <button class="bcs-lb-nav prev" type="button" title="上一张 (←)" aria-label="上一张" hidden>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <button class="bcs-lb-nav next" type="button" title="下一张 (→)" aria-label="下一张" hidden>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+      <div class="bcs-lb-toolbar">
+        <span class="bcs-lb-counter" hidden>1 / 1</span>
+        <span class="bcs-lb-sep bcs-lb-csep" hidden></span>
+        <button class="bcs-lb-btn" data-act="zoom-out" type="button" title="缩小 (-)" aria-label="缩小">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <span class="bcs-lb-zoom" title="当前缩放比例">100%</span>
+        <button class="bcs-lb-btn" data-act="zoom-in" type="button" title="放大 (+)" aria-label="放大">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <span class="bcs-lb-sep"></span>
+        <button class="bcs-lb-btn bcs-lb-text-btn" data-act="reset" type="button" title="重置缩放与旋转 (0)">重置</button>
+        <button class="bcs-lb-btn" data-act="rotate" type="button" title="顺时针旋转 90° (R)" aria-label="旋转">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+        <span class="bcs-lb-sep"></span>
+        <a class="bcs-lb-btn bcs-lb-open" target="_blank" rel="noopener noreferrer" title="在新标签页打开原图">
+          <span>原图</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </a>
+      </div>
+    `;
+    // Attach directly to <body> (never inside B站's #app subtree)
+    document.body.appendChild(el);
+
+    LB.el = el;
+    LB.img = el.querySelector('.bcs-lb-img');
+    LB.spinner = el.querySelector('.bcs-lb-spinner');
+    LB.errBox = el.querySelector('.bcs-lb-error');
+    LB.errLink = el.querySelector('.bcs-lb-error-link');
+    LB.prevBtn = el.querySelector('.bcs-lb-nav.prev');
+    LB.nextBtn = el.querySelector('.bcs-lb-nav.next');
+    LB.counter = el.querySelector('.bcs-lb-counter');
+    LB.counterSep = el.querySelector('.bcs-lb-csep');
+    LB.zoomText = el.querySelector('.bcs-lb-zoom');
+    LB.openLink = el.querySelector('.bcs-lb-open');
+
+    // Close button
+    el.querySelector('.bcs-lb-close').addEventListener('click', closeLightbox);
+
+    // Prev / Next buttons
+    LB.prevBtn.addEventListener('click', () => stepLightbox(-1));
+    LB.nextBtn.addEventListener('click', () => stepLightbox(1));
+
+    // Toolbar actions
+    el.querySelector('.bcs-lb-toolbar').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      if (act === 'zoom-in') zoomLightboxBy(1.25, true);
+      else if (act === 'zoom-out') zoomLightboxBy(1 / 1.25, true);
+      else if (act === 'reset') resetLbTransform(true);
+      else if (act === 'rotate') rotateLightbox(90);
+    });
+
+    // Backdrop click closes ONLY if pointerdown started on empty backdrop/stage
+    const isBackdropTarget = (t) => t === el || t.classList.contains('bcs-lb-stage');
+    el.addEventListener('pointerdown', e => {
+      LB.downOnBackdrop = isBackdropTarget(e.target);
+    });
+    el.addEventListener('click', e => {
+      if (isBackdropTarget(e.target) && LB.downOnBackdrop && !LB.dragMoved) {
+        closeLightbox();
+      }
+      LB.downOnBackdrop = false;
+      LB.dragMoved = false;
+    });
+
+    // Wheel zoom on overlay: always prevent background page scrolling
+    el.addEventListener('wheel', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!LB.open || LB.img.classList.contains('loading')) return;
+      const factor = Math.abs(e.deltaY) < 40
+        ? Math.pow(1.008, -e.deltaY)
+        : (e.deltaY < 0 ? 1.18 : 1 / 1.18);
+      const dx = e.clientX - window.innerWidth / 2;
+      const dy = e.clientY - window.innerHeight / 2;
+      const res = zoomAtPoint(LB, LB.scale * factor, dx, dy, LB.maxScale);
+      LB.scale = res.scale;
+      LB.tx = res.tx;
+      LB.ty = res.ty;
+      applyLbTransform(false);
+    }, { passive: false });
+
+    // Double-click image: toggle fit <-> 1:1 (or 2x if image is small)
+    LB.img.addEventListener('dblclick', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!LB.open || LB.img.classList.contains('loading')) return;
+      const next = computeToggleScale(LB.scale, LB.img.naturalWidth, LB.img.offsetWidth, LB.maxScale);
+      if (next === 1) {
+        LB.scale = 1;
+        LB.tx = 0;
+        LB.ty = 0;
+      } else {
+        const dx = e.clientX - window.innerWidth / 2;
+        const dy = e.clientY - window.innerHeight / 2;
+        const res = zoomAtPoint(LB, next, dx, dy, LB.maxScale);
+        LB.scale = res.scale;
+        LB.tx = res.tx;
+        LB.ty = res.ty;
+      }
+      applyLbTransform(true);
+    });
+
+    // Drag to pan when zoomed in
+    LB.img.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      if (LB.scale <= 1.01 && Math.abs(LB.tx) <= 1 && Math.abs(LB.ty) <= 1) return;
+      e.preventDefault();
+      LB.dragging = true;
+      LB.dragMoved = false;
+      LB.dragStartX = e.clientX;
+      LB.dragStartY = e.clientY;
+      LB.dragOrigTx = LB.tx;
+      LB.dragOrigTy = LB.ty;
+      try { LB.img.setPointerCapture(e.pointerId); } catch (_) {}
+      applyLbTransform(false);
+    });
+    LB.img.addEventListener('pointermove', e => {
+      if (!LB.dragging) return;
+      const dx = e.clientX - LB.dragStartX;
+      const dy = e.clientY - LB.dragStartY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) LB.dragMoved = true;
+      LB.tx = LB.dragOrigTx + dx;
+      LB.ty = LB.dragOrigTy + dy;
+      applyLbTransform(false);
+    });
+    const endDrag = e => {
+      if (!LB.dragging) return;
+      LB.dragging = false;
+      try { LB.img.releasePointerCapture(e.pointerId); } catch (_) {}
+      applyLbTransform(false);
+    };
+    LB.img.addEventListener('pointerup', endDrag);
+    LB.img.addEventListener('pointercancel', endDrag);
+
+    return el;
+  }
+
+  function applyLbTransform(animate) {
+    if (!LB.img) return;
+    LB.img.classList.toggle('anim', !!animate);
+    LB.img.classList.toggle('draggable', LB.scale > 1.01 || Math.abs(LB.tx) > 1 || Math.abs(LB.ty) > 1);
+    LB.img.classList.toggle('dragging', LB.dragging);
+    LB.img.style.transform = `translate3d(${LB.tx}px, ${LB.ty}px, 0) scale(${LB.scale}) rotate(${LB.rotate}deg)`;
+    LB.zoomText.textContent = `${Math.round(LB.scale * 100)}%`;
+  }
+
+  function resetLbTransform(animate) {
+    LB.scale = 1;
+    LB.tx = 0;
+    LB.ty = 0;
+    LB.rotate = 0;
+    applyLbTransform(animate);
+  }
+
+  function zoomLightboxBy(factor, animate) {
+    if (!LB.open || LB.img.classList.contains('loading')) return;
+    const res = zoomAtPoint(LB, LB.scale * factor, 0, 0, LB.maxScale);
+    LB.scale = res.scale;
+    LB.tx = res.tx;
+    LB.ty = res.ty;
+    applyLbTransform(animate);
+  }
+
+  function rotateLightbox(deg) {
+    if (!LB.open || LB.img.classList.contains('loading')) return;
+    LB.rotate += deg;
+    applyLbTransform(true);
+  }
+
+  function showLbIndex(idx) {
+    if (!LB.items.length) return;
+    LB.index = stepIndex(idx, 0, LB.items.length);
+    const item = LB.items[LB.index];
+
+    LB.dragging = false;
+    LB.maxScale = LB_MAX_SCALE;
+    resetLbTransform(false);
+
+    const multi = LB.items.length > 1;
+    LB.prevBtn.hidden = !multi;
+    LB.nextBtn.hidden = !multi;
+    LB.prevBtn.disabled = LB.index <= 0;
+    LB.nextBtn.disabled = LB.index >= LB.items.length - 1;
+    LB.counter.hidden = !multi;
+    LB.counterSep.hidden = !multi;
+    LB.counter.textContent = `${LB.index + 1} / ${LB.items.length}`;
+
+    LB.openLink.href = item.full;
+    LB.errLink.href = item.full;
+
+    const seq = ++LB.loadSeq;
+    let settled = false;
+    LB.errBox.hidden = true;
+    LB.spinner.hidden = false;
+    LB.img.classList.add('loading');
+
+    const onLoaded = () => {
+      if (settled || seq !== LB.loadSeq || !LB.open) return;
+      settled = true;
+      LB.spinner.hidden = true;
+      LB.img.classList.remove('loading');
+      LB.maxScale = computeMaxScale(LB.img.naturalWidth, LB.img.offsetWidth);
+    };
+    const onError = () => {
+      if (settled || seq !== LB.loadSeq || !LB.open) return;
+      settled = true;
+      LB.spinner.hidden = true;
+      LB.errBox.hidden = false;
+    };
+
+    LB.img.onload = onLoaded;
+    LB.img.onerror = onError;
+    if (LB.img.getAttribute('src') !== item.full) LB.img.removeAttribute('src');
+    LB.img.src = item.full;
+    if (LB.img.complete && LB.img.naturalWidth > 0) onLoaded();
+  }
+
+  function stepLightbox(delta) {
+    if (!LB.open || LB.items.length <= 1) return;
+    const next = stepIndex(LB.index, delta, LB.items.length);
+    if (next !== LB.index) showLbIndex(next);
+  }
+
+  function onLbKeyDown(e) {
+    if (!LB.open) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const swallowEscUp = (ev) => {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        window.removeEventListener('keyup', swallowEscUp, true);
+      };
+      window.addEventListener('keyup', swallowEscUp, true);
+      setTimeout(() => window.removeEventListener('keyup', swallowEscUp, true), 500);
+      closeLightbox();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stepLightbox(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stepLightbox(1);
+    } else if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      zoomLightboxBy(1.25, true);
+    } else if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      zoomLightboxBy(1 / 1.25, true);
+    } else if (e.key === '0') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      resetLbTransform(true);
+    } else if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      rotateLightbox(90);
+    }
+  }
+
+  // Intercept keyup for intercepted navigation/escape keys so B站's
+  // player (e.g. long-press → 2x speed, Esc fullscreen) never sees them.
+  function onLbKeyUp(e) {
+    if (!LB.open) return;
+    if (e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }
+
+  function openLightbox(items, startIdx) {
+    ensureLightbox();
+    LB.items = items;
+    LB.open = true;
+    LB.el.hidden = false;
+    // Trigger fade-in transition on next frame
+    requestAnimationFrame(() => { if (LB.open && LB.el) LB.el.classList.add('open'); });
+    window.addEventListener('keydown', onLbKeyDown, true);
+    window.addEventListener('keyup', onLbKeyUp, true);
+    showLbIndex(startIdx);
+  }
+
+  function closeLightbox() {
+    if (!LB.open) return;
+    LB.open = false;
+    LB.dragging = false;
+    LB.loadSeq++;
+    window.removeEventListener('keydown', onLbKeyDown, true);
+    window.removeEventListener('keyup', onLbKeyUp, true);
+    if (LB.el) {
+      LB.el.classList.remove('open');
+      LB.el.hidden = true;
+    }
+  }
+
+  /* ============================================================
      SPA NAVIGATION  (B站 swaps videos without reloading)
      ============================================================ */
   function watchUrl() {
@@ -648,6 +1025,7 @@
       positionSidebar();
       if (location.href !== last) {
         last = location.href;
+        closeLightbox();
         S.oid = null; S.upMid = null;
         S.comments = []; S.page = 1;
         S.hasMore = true; S.expanded = {};
