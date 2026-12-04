@@ -105,6 +105,41 @@ const BCSLib = (() => {
     return roots;
   }
 
+  // Cap reply tree nesting at `maxDepth` (default 4): nodes deeper than
+  // `maxDepth` are flattened into depth `maxDepth` in depth-first pre-order
+  // so deep threads remain readable in the 411px sidebar.
+  const MAX_REPLY_DEPTH = 4;
+
+  function capTreeDepth(nodes, maxDepth = MAX_REPLY_DEPTH) {
+    if (!nodes || nodes.length === 0) return [];
+    const max = Math.max(1, maxDepth | 0);
+
+    function collectFlat(list, out) {
+      for (const n of list) {
+        out.push({ ...n, _children: [] });
+        if (n._children && n._children.length > 0) {
+          collectFlat(n._children, out);
+        }
+      }
+    }
+
+    function walk(list, depth) {
+      if (depth >= max) {
+        const flat = [];
+        collectFlat(list, flat);
+        return flat;
+      }
+      return list.map(n => ({
+        ...n,
+        _children: (n._children && n._children.length > 0)
+          ? walk(n._children, depth + 1)
+          : [],
+      }));
+    }
+
+    return walk(nodes, 1);
+  }
+
   /* ============================================================
      TEXT / HTML HELPERS
      ============================================================ */
@@ -353,6 +388,8 @@ const BCSLib = (() => {
     bvidFromPath,
     videoInfoFromHtml,
     buildTree,
+    MAX_REPLY_DEPTH,
+    capTreeDepth,
     timeAgo,
     esc,
     imgUrl,

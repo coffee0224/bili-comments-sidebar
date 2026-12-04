@@ -119,6 +119,47 @@ test('buildTree: empty input', () => {
   assert.deepStrictEqual(L.buildTree(null, R0, 'hot'), []);
 });
 
+/* ---------- capTreeDepth ---------- */
+
+test('capTreeDepth preserves trees up to maxDepth', () => {
+  // 4-level chain: 1 -> 2 -> 3 -> 4
+  const tree = L.buildTree(
+    [mk(1, R0, 1, 10), mk(2, 1, 1, 20), mk(3, 2, 1, 30), mk(4, 3, 1, 40)],
+    R0, 'time'
+  );
+  const capped = L.capTreeDepth(tree, 4);
+  assert.strictEqual(capped[0].rpid, 1);
+  assert.strictEqual(capped[0]._children[0].rpid, 2);
+  assert.strictEqual(capped[0]._children[0]._children[0].rpid, 3);
+  assert.deepStrictEqual(capped[0]._children[0]._children[0]._children.map(n => n.rpid), [4]);
+  assert.deepStrictEqual(capped[0]._children[0]._children[0]._children[0]._children, []);
+});
+
+test('capTreeDepth flattens nodes deeper than maxDepth in DFS pre-order', () => {
+  // 1(d1) -> 2(d2) -> 3(d3) -> 4(d4) -> 5(d5) -> 6(d6), plus 7(d4 sibling of 4) -> 8(d5)
+  const flat = [
+    mk(1, R0, 1, 10),
+    mk(2, 1, 1, 20),
+    mk(3, 2, 1, 30),
+    mk(4, 3, 1, 40),
+    mk(5, 4, 1, 50),
+    mk(6, 5, 1, 60),
+    mk(7, 3, 1, 70),
+    mk(8, 7, 1, 80),
+  ];
+  const tree = L.buildTree(flat, R0, 'time');
+  const capped = L.capTreeDepth(tree, 4);
+  const d4 = capped[0]._children[0]._children[0]._children;
+  // 4's descendants (5, 6) stay grouped right after 4, before sibling 7 and its child 8
+  assert.deepStrictEqual(d4.map(n => n.rpid), [4, 5, 6, 7, 8]);
+  assert.ok(d4.every(n => n._children.length === 0));
+});
+
+test('capTreeDepth handles empty / null input', () => {
+  assert.deepStrictEqual(L.capTreeDepth([]), []);
+  assert.deepStrictEqual(L.capTreeDepth(null), []);
+});
+
 /* ---------- bvidFromPath ---------- */
 
 test('bvidFromPath', () => {

@@ -36,7 +36,7 @@
   'use strict';
 
   const {
-    bvidFromPath, videoInfoFromHtml, buildTree, timeAgo, esc,
+    bvidFromPath, videoInfoFromHtml, buildTree, MAX_REPLY_DEPTH, capTreeDepth, timeAgo, esc,
     imgUrl, fmtMsg, fmtLike, linkifyTime, linkifyUrls, parseTimeSec, highlight,
     linkifyMentions, applyEmotes, renderPictures,
     LB_MAX_SCALE, computeMaxScale, computeToggleScale, zoomAtPoint, stepIndex,
@@ -494,7 +494,7 @@
 
     if (exp && exp.done) {
       // ---- fully expanded ----
-      const tree = buildTree(exp.replies, rpid, S.replySort);
+      const tree = capTreeDepth(buildTree(exp.replies, rpid, S.replySort), MAX_REPLY_DEPTH);
       if (tree.length > 0) {
         // Wrapper with sticky collapse button at bottom
         const expWrap = document.createElement('div');
@@ -539,7 +539,7 @@
      ============================================================ */
   function mkRepliesWrap(treeNodes, depth) {
     const wrap = document.createElement('div');
-    wrap.className = `bcs-replies-wrap d${Math.min(depth, 3)}`;
+    wrap.className = `bcs-replies-wrap d${Math.min(depth, MAX_REPLY_DEPTH)}`;
 
     // Thread line (clickable to collapse)
     const line = document.createElement('div');
